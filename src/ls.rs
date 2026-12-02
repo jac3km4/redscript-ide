@@ -2771,11 +2771,11 @@ mod tests {
             &mut server,
             &ctx,
             &dependency,
-            "public class Object {} public func Shared() -> Int32 { if true { let x: Int32 = 1; return x; } let x: Int32 = 2; return x; }",
+            "public class Object {} public func Shared(flag: Bool) -> Int32 { if flag { let x: Int32 = 1; return x; } let x: Int32 = 2; return x; }",
             1,
         );
         let path = temp.path().join("arrays.script");
-        let text = "function Test(obj: Object) -> Int32 { let values: array<Int32>; values.PushBack(Shared()); if (obj) { return values.Size(); } return 0; }";
+        let text = "function Test(obj: Object) -> Int32 { let values: array<Int32>; values.PushBack(Shared(true)); if (obj) { return values.Size(); } return 0; }";
         let buffers = open(&mut server, &ctx, &path, text, 2);
         server
             .with_workspace_analysis(|unit, _, diagnostics, _| {
