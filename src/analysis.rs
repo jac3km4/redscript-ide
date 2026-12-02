@@ -10,7 +10,10 @@ use std::sync::{Arc, LazyLock, OnceLock};
 
 use hashbrown::HashMap;
 use ouroboros::self_referencing;
-use redscript_compiler_api::pass::{DiagnosticPass, UnusedLocals};
+use redscript_compiler_api::pass::{
+    ConstantCondition, DeadStore, DiagnosticPass, DuplicateSwitchCase, MissingReturn,
+    NoOpStatement, NonExhaustiveEnumSwitch, UnforwardedWrapMethod, UnreachableCode, UnusedLocals,
+};
 use redscript_compiler_api::{
     CompilationInputs, CompileErrorReporter, Diagnostic, LoweredCompilationUnit, QueryTarget,
     ScriptBundle, SourceMapExt, Symbols, TypeFlagRegistry, TypeInterner, ast, ir,
@@ -21,7 +24,17 @@ use crate::dialect::{self, ParsedSources};
 use crate::query::ExprAt;
 use crate::server::LspContext;
 
-const DIAGNOSTIC_PASSES: &[&'static (dyn DiagnosticPass + 'static)] = &[&UnusedLocals];
+const DEFAULT_DIAGNOSTIC_PASSES: &[&'static (dyn DiagnosticPass + 'static)] = &[
+    &UnusedLocals,
+    &UnreachableCode,
+    &ConstantCondition,
+    &DuplicateSwitchCase,
+    &NoOpStatement,
+    &DeadStore,
+    &MissingReturn,
+    &NonExhaustiveEnumSwitch,
+    &UnforwardedWrapMethod,
+];
 
 #[derive(Clone)]
 pub(crate) enum CacheBytes {
@@ -376,7 +389,7 @@ impl<'ctx> AnalyzedSources<'ctx> {
         });
         if mode.run_diagnostics() {
             AnalysisTimings::phase(&mut timings.diagnostics_ms, || {
-                unit.run_diagnostics(DIAGNOSTIC_PASSES, &mut reporter);
+                unit.run_diagnostics(&symbols, DEFAULT_DIAGNOSTIC_PASSES, &mut reporter);
             });
         }
         Self {

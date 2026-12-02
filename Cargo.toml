@@ -19,15 +19,15 @@ lsp-server = "0.10"
 lsp-types = "0.97"
 tempfile = "3"
 rayon = "1"
-redscript-io = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91" }
-redscript-redmod-formatter = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91" }
-redscript-redmod-adapter = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91", features = ["parallel"] }
-redscript-community-formatter = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91" }
-redscript-community-parser = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91", features = ["parallel"] }
-redscript-compiler-api = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91", features = ["parallel"] }
-redscript-compiler-frontend = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91", features = ["parallel"] }
-redscript-dotfile = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91" }
-redscript-code-edit = { git = "https://github.com/jac3km4/redscript", rev = "5bb19b91" }
+redscript-io = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987" }
+redscript-redmod-formatter = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987" }
+redscript-redmod-adapter = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987", features = ["parallel"] }
+redscript-community-formatter = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987" }
+redscript-community-parser = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987", features = ["parallel"] }
+redscript-compiler-api = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987", features = ["parallel"] }
+redscript-compiler-frontend = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987", features = ["parallel"] }
+redscript-dotfile = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987" }
+redscript-code-edit = { git = "https://github.com/jac3km4/redscript", rev = "4d16d903436f152fbddb5b91f1e2d1cc7e26d987" }
 
 [workspace.metadata.release]
 pre-release-commit-message = "chore: release {{version}}"
