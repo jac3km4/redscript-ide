@@ -476,7 +476,7 @@ fn substitute<'ctx>(
 mod tests {
     use redscript_compiler_api::SourceMapExt;
     use redscript_compiler_frontend::{
-        CompileErrorReporter, LoweredCompilationUnit, TypeInterner, infer_from_sources,
+        DiagnosticReporter, LoweredCompilationUnit, TypeInterner, infer_from_sources,
     };
 
     use super::*;
@@ -486,7 +486,7 @@ mod tests {
         interner: &'ctx TypeInterner,
     ) -> (LoweredCompilationUnit<'ctx>, Symbols<'ctx>) {
         sources.populate_boot_lib();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let result = infer_from_sources(
             sources,
             Symbols::with_default_types(),

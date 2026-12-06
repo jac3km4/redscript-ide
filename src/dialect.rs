@@ -7,8 +7,8 @@ use std::{fs, io};
 use ignore::IncrementalIgnore;
 use rayon::prelude::*;
 use redscript_compiler_api::{
-    CompileErrorReporter, Diagnostic, DiagnosticLevel, LoweredCompilationUnit, QueryTarget,
-    Symbols, TypeInterner, ast, parse_file,
+    Diagnostic, DiagnosticLevel, DiagnosticReporter, LoweredCompilationUnit, QueryTarget, Symbols,
+    TypeInterner, ast, parse_file,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +253,7 @@ impl<'src> ParsedSources<'src> {
     pub fn lower(
         &self,
         symbols: Symbols<'src>,
-        reporter: &mut CompileErrorReporter<'src>,
+        reporter: &mut DiagnosticReporter<'src>,
         interner: &'src TypeInterner,
         target: Option<QueryTarget>,
     ) -> (LoweredCompilationUnit<'src>, Symbols<'src>) {
@@ -313,7 +313,7 @@ fn parse_entry<'src>(
     Option<ParsedModule<'src>>,
     Vec<Diagnostic<'src>>,
 ) {
-    let mut reporter = CompileErrorReporter::default();
+    let mut reporter = DiagnosticReporter::default();
     let module = match Dialect::of(file.path()) {
         Some(Dialect::Redmod) => {
             let (parsed, errors) =

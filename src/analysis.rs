@@ -15,7 +15,7 @@ use redscript_compiler_api::pass::{
     NoOpStatement, NonExhaustiveEnumSwitch, UnforwardedWrapMethod, UnreachableCode, UnusedLocals,
 };
 use redscript_compiler_api::{
-    CompilationInputs, CompileErrorReporter, Diagnostic, LoweredCompilationUnit, QueryTarget,
+    CompilationInputs, Diagnostic, DiagnosticReporter, LoweredCompilationUnit, QueryTarget,
     ScriptBundle, SourceMapExt, Symbols, TypeFlagRegistry, TypeInterner, ast, ir,
 };
 use redscript_compiler_frontend::Shared;
@@ -383,7 +383,7 @@ impl<'ctx> AnalyzedSources<'ctx> {
         mode: AnalysisMode,
         mut timings: AnalysisTimings,
     ) -> Self {
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let (unit, symbols) = AnalysisTimings::phase(&mut timings.lower_ms, || {
             parsed.lower(symbols, &mut reporter, interner, mode.query_target())
         });

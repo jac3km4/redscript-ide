@@ -266,7 +266,7 @@ impl fmt::Display for SnippetDisplay<'_, '_> {
 #[cfg(test)]
 mod tests {
     use redscript_compiler_api::ast::SourceMap;
-    use redscript_compiler_api::{CompileErrorReporter, SourceMapExt, TypeInterner};
+    use redscript_compiler_api::{DiagnosticReporter, SourceMapExt, TypeInterner};
     use redscript_compiler_frontend::types::Type;
     use redscript_compiler_frontend::{Param, ParamFlags, PolyType, infer_from_sources, predef};
 
@@ -315,7 +315,7 @@ mod tests {
             ),
         );
         let interner = TypeInterner::default();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let (mut unit, symbols) = infer_from_sources(
             &sources,
             Symbols::with_default_types(),
@@ -392,7 +392,7 @@ mod tests {
             ),
         );
         let interner = TypeInterner::default();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let (unit, symbols) = infer_from_sources(
             &sources,
             Symbols::with_default_types(),
@@ -464,7 +464,7 @@ mod tests {
             "func Test() -> Int32 { let f: () -> Int32 = () -> { return 1; }; return f(); }";
         sources.push_back("display.reds", source);
         let interner = TypeInterner::default();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let (unit, symbols) = infer_from_sources(
             &sources,
             Symbols::with_default_types(),
@@ -498,7 +498,7 @@ mod tests {
         sources.populate_boot_lib();
         sources.push_back("display.reds", "func Test() -> Int32 { return 1; }");
         let interner = TypeInterner::default();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let (_unit, symbols) = infer_from_sources(
             &sources,
             Symbols::with_default_types(),

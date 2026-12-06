@@ -707,8 +707,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-code-edit"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "anyhow",
  "redscript-compiler-api",
@@ -716,8 +716,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-community-ast"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "bitflags 2.13.2",
  "chumsky",
@@ -728,8 +728,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-community-formatter"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "hashbrown 0.17.2",
  "pretty_dtoa",
@@ -739,8 +739,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-community-parser"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "chumsky",
  "rayon",
@@ -749,8 +749,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-compiler-api"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "bon",
  "log",
@@ -764,8 +764,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-compiler-backend"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "bitfield-struct",
  "bon",
@@ -781,8 +781,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-compiler-frontend"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "bitfield-struct",
  "bon",
@@ -803,8 +803,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-dotfile"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "anyhow",
  "hashbrown 0.17.2",
@@ -845,8 +845,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-io"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "bitfield-struct",
  "byte",
@@ -859,8 +859,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-redmod-adapter"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
@@ -872,16 +872,16 @@ dependencies = [
 
 [[package]]
 name = "redscript-redmod-ast"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "redscript-community-ast",
 ]
 
 [[package]]
 name = "redscript-redmod-formatter"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "redscript-redmod-ast",
  "redscript-redmod-parser",
@@ -889,8 +889,8 @@ dependencies = [
 
 [[package]]
 name = "redscript-redmod-parser"
-version = "1.0.4"
-source = "git+https://github.com/jac3km4/redscript?rev=v1.0.4#cbac780fde20329c1ef5c583caa295d70af703fa"
+version = "1.0.5"
+source = "git+https://github.com/jac3km4/redscript?rev=v1.0.5#efe3dbc809b25d637f03be4a92d19e5c0265a56a"
 dependencies = [
  "chumsky",
  "redscript-community-ast",

@@ -1847,7 +1847,7 @@ impl LanguageServer for RedscriptLanguageServer {
 #[cfg(test)]
 mod tests {
     use redscript_compiler_api::{
-        CompileErrorReporter, LowerError, ScriptBundle, SourceMapExt, TypeInterner, ir,
+        DiagnosticReporter, LowerError, ScriptBundle, SourceMapExt, TypeInterner, ir,
     };
 
     use super::*;
@@ -4374,31 +4374,19 @@ mod tests {
         use redscript_compiler_frontend::{Aggregate, FunctionType, Method, MethodFlags, TypeDef};
 
         let interner = TypeInterner::default();
-        let mut reporter = CompileErrorReporter::default();
+        let mut reporter = DiagnosticReporter::default();
         let mut symbols = Symbols::with_default_types();
         let mut aggregate = Aggregate::default();
         aggregate.methods_mut().add(
             "Value",
-            Method::new(
-                MethodFlags::new().with_is_native(true),
-                FunctionType::default(),
-                None,
-                [],
-                None,
-            ),
+            Method::new(MethodFlags::new(), FunctionType::default(), None, [], None),
         );
         symbols.add_type(
-            interner.intern("NativeTarget"),
+            interner.intern("Target"),
             TypeDef::new([], TypeSchema::Aggregate(aggregate.into()), []),
         );
-        sources.push_back(
-            &previous_path,
-            "\n@replaceMethod(NativeTarget)\nfunc Value() {}",
-        );
-        sources.push_back(
-            &primary_path,
-            "\n\n@replaceMethod(NativeTarget)\nfunc Value() {}",
-        );
+        sources.push_back(&previous_path, "\n@replaceMethod(Target)\nfunc Value() {}");
+        sources.push_back(&primary_path, "\n\n@replaceMethod(Target)\nfunc Value() {}");
         sources.populate_boot_lib();
         let (_, symbols) =
             redscript_compiler_api::infer_from_sources(&sources, symbols, &mut reporter, &interner);
