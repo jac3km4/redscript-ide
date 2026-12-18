@@ -18,6 +18,8 @@ mod ls;
 mod positions;
 mod query;
 mod server;
+#[cfg(test)]
+mod test_support;
 mod workspace;
 
 #[global_allocator]
@@ -311,18 +313,15 @@ mod tests {
             CacheSource::GameDir(dir.path().join("missing-game")),
             CacheSource::File(corrupt),
         ] {
-            let (sender, receiver) = crossbeam_channel::unbounded();
-            let ctx = LspContext::new(sender);
+            let (ctx, receiver) = crate::test_support::test_context();
             let _ls = load_language_server(&[dir.path().to_path_buf()], &source, &ctx).unwrap();
-            let messages: Vec<_> = receiver.try_iter().collect();
-            assert!(messages.iter().any(|msg| {
-                matches!(msg, lsp_server::Message::Notification(notif)
-                    if notif.method == "window/showMessage"
-                        && serde_json::from_value::<lsp::ShowMessageParams>(notif.params.clone())
-                            .is_ok_and(|p| p.typ == lsp::MessageType::WARNING
-                                && p.message.contains("Falling back to bundled base-game API cache")
-                                && p.message.contains("out of date")
-                                && p.message.contains("initializationOptions")))
+            let messages = crate::test_support::drain_show_messages(&receiver);
+            assert!(messages.iter().any(|p| {
+                p.typ == lsp::MessageType::WARNING
+                    && p.message
+                        .contains("Falling back to bundled base-game API cache")
+                    && p.message.contains("out of date")
+                    && p.message.contains("initializationOptions")
             }));
         }
     }

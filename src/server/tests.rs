@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::uri::uri_from_path;
 use super::*;
+use crate::test_support::drain_diagnostics;
 
 #[derive(Default)]
 struct StubServer {
@@ -1878,21 +1879,6 @@ fn blocking_server(
     (entered, release, events)
 }
 
-fn publish_notifications(
-    receiver: &crossbeam_channel::Receiver<Message>,
-) -> Vec<lsp::PublishDiagnosticsParams> {
-    receiver
-        .try_iter()
-        .filter_map(|message| {
-            let Message::Notification(notification) = message else {
-                return None;
-            };
-            (notification.method == "textDocument/publishDiagnostics")
-                .then(|| serde_json::from_value(notification.params).unwrap())
-        })
-        .collect()
-}
-
 #[test]
 fn protocol_loop_cancels_in_flight_requests_without_blocking() {
     let (mut server, client) = memory_server();
@@ -1985,7 +1971,7 @@ fn stale_diagnostic_publication_is_rejected() {
     receive_response(&client, 99);
 
     // The batch computed for the superseded revision never reached the client.
-    assert!(publish_notifications(&client.receiver).is_empty());
+    assert!(drain_diagnostics(&client.receiver).is_empty());
     assert!(client.receiver.try_recv().is_err());
 }
 
@@ -2102,7 +2088,7 @@ fn startup_diagnostics_retry_after_launch_time_open() {
     queue_shutdown(&client);
     handle.join().unwrap().unwrap();
 
-    let published = publish_notifications(&client.receiver);
+    let published = drain_diagnostics(&client.receiver);
     assert_eq!(published.len(), 1, "{published:?}");
     assert_eq!(published[0].uri, uri_from_path(&path).unwrap());
     assert_eq!(published[0].diagnostics[0].message, "startup");
@@ -2385,7 +2371,7 @@ fn superseded_checks_abort_before_recomputing() {
         1,
         "{events:?}"
     );
-    let published = publish_notifications(&client.receiver);
+    let published = drain_diagnostics(&client.receiver);
     assert_eq!(published.len(), 1, "{published:?}");
     assert_eq!(published[0].diagnostics[0].message, "saved");
 }
@@ -2456,7 +2442,7 @@ fn save_check_superseded_by_watcher_event_is_retried() {
         2,
         "{events:?}"
     );
-    let published = publish_notifications(&client.receiver);
+    let published = drain_diagnostics(&client.receiver);
     assert_eq!(published.len(), 1, "{published:?}");
     assert_eq!(published[0].diagnostics[0].message, "retried");
 }

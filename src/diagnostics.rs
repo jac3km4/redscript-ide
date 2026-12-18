@@ -214,15 +214,9 @@ pub(crate) fn diagnostic_tags(
 
 #[cfg(test)]
 mod tests {
-    use crossbeam_channel::Receiver;
-    use lsp_server::Message;
+    use crate::test_support::{drain_diagnostics, test_context};
 
     use super::*;
-
-    fn context() -> (LspContext, Receiver<Message>) {
-        let (sender, receiver) = crossbeam_channel::unbounded();
-        (LspContext::new(sender), receiver)
-    }
 
     fn diagnostic(message: &str) -> lsp::Diagnostic {
         lsp::Diagnostic {
@@ -232,29 +226,16 @@ mod tests {
         }
     }
 
-    fn publications(receiver: &Receiver<Message>) -> Vec<lsp::PublishDiagnosticsParams> {
-        receiver
-            .try_iter()
-            .filter_map(|message| {
-                let Message::Notification(notification) = message else {
-                    return None;
-                };
-                (notification.method == "textDocument/publishDiagnostics")
-                    .then(|| serde_json::from_value(notification.params).unwrap())
-            })
-            .collect()
-    }
-
     #[test]
     fn read_error_becomes_compiler_diagnostics_and_then_clears_without_duplicates() {
-        let (ctx, receiver) = context();
+        let (ctx, receiver) = test_context();
         let path = PathBuf::from("/tmp/diagnostics.reds");
         let uri = ctx.uri(&path).unwrap();
         let mut tracker = DiagnosticTracker::default();
 
         tracker.set_read_diagnostics(BTreeMap::from([(path.clone(), diagnostic("read"))]));
         tracker.flush(&ctx, |_| None).unwrap();
-        let published = publications(&receiver);
+        let published = drain_diagnostics(&receiver);
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].uri, uri);
         assert_eq!(published[0].diagnostics, vec![diagnostic("read")]);
@@ -264,43 +245,43 @@ mod tests {
         tracker.set_read_diagnostics(BTreeMap::new());
         tracker.set_compiler(BTreeMap::from([(path.clone(), vec![diagnostic("syntax")])]));
         tracker.flush(&ctx, |_| None).unwrap();
-        let published = publications(&receiver);
+        let published = drain_diagnostics(&receiver);
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].uri, uri);
         assert_eq!(published[0].diagnostics, vec![diagnostic("syntax")]);
 
         tracker.set_compiler(BTreeMap::new());
         tracker.flush(&ctx, |_| None).unwrap();
-        let published = publications(&receiver);
+        let published = drain_diagnostics(&receiver);
         assert_eq!(published.len(), 1);
         assert!(published[0].diagnostics.is_empty());
 
         // A second flush with nothing active must not repeat the clear.
         tracker.flush(&ctx, |_| None).unwrap();
-        assert!(publications(&receiver).is_empty());
+        assert!(drain_diagnostics(&receiver).is_empty());
     }
 
     #[test]
     fn config_diagnostics_appear_and_clear() {
-        let (ctx, receiver) = context();
+        let (ctx, receiver) = test_context();
         let dotfile = PathBuf::from("/tmp/.redscript");
         let uri = ctx.uri(&dotfile).unwrap();
         let mut tracker = DiagnosticTracker::default();
 
         tracker.set_config_diagnostics(BTreeMap::from([(dotfile.clone(), diagnostic("invalid"))]));
         tracker.flush(&ctx, |_| None).unwrap();
-        let published = publications(&receiver);
+        let published = drain_diagnostics(&receiver);
         assert_eq!(published.len(), 1);
         assert_eq!(published[0].uri, uri);
         assert_eq!(published[0].diagnostics, vec![diagnostic("invalid")]);
 
         tracker.set_config_diagnostics(BTreeMap::new());
         tracker.flush(&ctx, |_| None).unwrap();
-        let published = publications(&receiver);
+        let published = drain_diagnostics(&receiver);
         assert_eq!(published.len(), 1);
         assert!(published[0].diagnostics.is_empty());
 
         tracker.flush(&ctx, |_| None).unwrap();
-        assert!(publications(&receiver).is_empty());
+        assert!(drain_diagnostics(&receiver).is_empty());
     }
 }
