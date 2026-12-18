@@ -412,10 +412,10 @@ impl<'a> CodeLocation<'a> {
 }
 #[cfg(test)]
 mod tests {
-    use crate::server::presentation_capabilities;
     use serde_json::json;
 
     use super::*;
+    use crate::server::presentation_capabilities;
 
     #[test]
     fn presentation_capabilities_default_to_plaintext_without_optional_features() {

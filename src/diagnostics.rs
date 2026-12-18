@@ -214,9 +214,8 @@ pub(crate) fn diagnostic_tags(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{drain_diagnostics, test_context};
-
     use super::*;
+    use crate::test_support::{drain_diagnostics, test_context};
 
     fn diagnostic(message: &str) -> lsp::Diagnostic {
         lsp::Diagnostic {
