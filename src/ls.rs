@@ -1073,26 +1073,30 @@ impl RedscriptLanguageServer {
                 let action = if ctx.supports_code_action_resolve_edit() {
                     action
                 } else {
-                    let mut action = self.code_action_resolve(action, ctx)?;
-                    action.data = None;
-                    action
+                    self.code_action_resolve(action, ctx)?
                 };
                 Ok(lsp::CodeActionOrCommand::CodeAction(action))
             })
             .collect()
     }
 
+    /// Populates the deferred edit of a code action. Payloads this server did
+    /// not attach are preserved untouched, and a resolved action's own payload
+    /// is cleared.
     fn code_action_resolve(
         &self,
         mut action: lsp::CodeAction,
         ctx: &LspContext,
     ) -> anyhow::Result<lsp::CodeAction> {
         cancelled()?;
-        let Some(data) = action.data.clone() else {
+        let Some(data) = action.data.as_ref() else {
             return Ok(action);
         };
 
-        let request: FixRequest = serde_json::from_value(data)?;
+        let Ok(request) = <FixRequest as serde::Deserialize>::deserialize(data) else {
+            return Ok(action);
+        };
+        action.data = None;
         match request {
             FixRequest::FixOne(fix) if self.is_valid_fix(&fix) => {
                 action.edit = Some(self.workspace_edit(vec![(fix.uri, vec![fix.edit])], ctx));
@@ -4274,6 +4278,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn code_action_resolve_preserves_foreign_data_and_clears_own() {
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let ctx = LspContext::new(sender);
+        let server = server();
+        let action = lsp::CodeAction {
+            title: "Foreign".into(),
+            data: Some(serde_json::json!({ "plugin": "other", "id": 7 })),
+            ..Default::default()
+        };
+        let resolved = server.code_action_resolve(action.clone(), &ctx).unwrap();
+        assert_eq!(resolved, action);
+        assert!(resolved.edit.is_none());
+
+        let own = lsp::CodeAction {
+            title: "Fix all".into(),
+            data: Some(
+                serde_json::to_value(FixRequest::FixAll(
+                    FixKind::MakeFieldPublic,
+                    FixScope::Workspace(PathBuf::from("/workspace")),
+                ))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let resolved = server.code_action_resolve(own, &ctx).unwrap();
+        assert!(resolved.data.is_none());
+    }
+
     fn server() -> RedscriptLanguageServer {
         RedscriptLanguageServer {
             workspace_folders: HashMap::new(),
@@ -4746,19 +4779,21 @@ mod tests {
                     "diagnostic".into(),
                 )]);
                 action.command = Some(lsp::Command::new("command".into(), "test".into(), None));
-                let mut resolved = server.code_action_resolve(action.clone(), &ctx).unwrap();
-                assert!(resolved.edit.take().is_some());
-                assert_eq!(resolved, action);
-                let mut unchanged = action.clone();
-                unchanged.data = None;
-                assert_eq!(
-                    server.code_action_resolve(unchanged.clone(), &ctx).unwrap(),
-                    unchanged
-                );
-
                 let is_fix_all = matches!(
                     serde_json::from_value::<FixRequest>(action.data.clone().unwrap()),
                     Ok(FixRequest::FixAll(..))
+                );
+                let mut resolved = server.code_action_resolve(action.clone(), &ctx).unwrap();
+                assert!(resolved.edit.take().is_some());
+                assert!(resolved.data.is_none());
+                let mut expected = action.clone();
+                expected.data = None;
+                assert_eq!(resolved, expected);
+                let mut foreign = action.clone();
+                foreign.data = Some(serde_json::json!({"foreign": true}));
+                assert_eq!(
+                    server.code_action_resolve(foreign.clone(), &ctx).unwrap(),
+                    foreign
                 );
                 if is_fix_all {
                     continue;
@@ -4771,6 +4806,7 @@ mod tests {
                 assert!(stale.edit.is_none());
                 assert_eq!(stale.disabled.take().is_some(), disabled_supported);
                 action.edit = None;
+                action.data = None;
                 assert_eq!(stale, action);
                 server.overlays.get_mut(&path).unwrap().text = "public class Test {}".into();
             }
