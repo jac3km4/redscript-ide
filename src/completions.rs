@@ -297,7 +297,7 @@ pub(crate) struct GeneratedCompletions {
 /// Payload attached to a completion item so `completionItem/resolve` can find
 /// the documentation omitted from the initial response. `generation` rejects a
 /// resolve that arrives after the completion cache moved on.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CompletionResolveData {
     pub(crate) generation: u64,
     pub(crate) id: usize,
@@ -400,7 +400,7 @@ pub(crate) fn generate_completions(
                 }
                 let id = docs.len();
                 docs.push(content.value);
-                item.data = Some(serde_json::json!({ "generation": generation, "id": id }));
+                item.data = serde_json::to_value(CompletionResolveData { generation, id }).ok();
                 item
             })
             .collect(),
@@ -412,6 +412,19 @@ pub(crate) fn generate_completions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_resolve_data_round_trips() {
+        let data = CompletionResolveData {
+            generation: 9,
+            id: 42,
+        };
+        let value = serde_json::to_value(&data).unwrap();
+        assert_eq!(value, serde_json::json!({ "generation": 9, "id": 42 }));
+        let decoded: CompletionResolveData = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.generation, 9);
+        assert_eq!(decoded.id, 42);
+    }
 
     #[test]
     fn array_method_requires_a_real_intrinsic() {

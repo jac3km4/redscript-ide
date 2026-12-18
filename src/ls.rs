@@ -100,8 +100,9 @@ struct CachedCompletion {
     /// lazily, indexed by each item's `data.id`.
     docs: Vec<String>,
     /// Identifies this cached response's `docs` so a resolve against a newer
-    /// response is not answered with the wrong documentation.
-    generation: u64,
+    /// response is not answered with the wrong documentation. `None` when the
+    /// response did not defer documentation.
+    generation: Option<u64>,
     /// The response adapted to a client's completion presentation capabilities,
     /// produced on first use. Capabilities are fixed after `initialize`, so this
     /// normally holds one entry that every later request reuses.
@@ -231,7 +232,7 @@ impl RedscriptLanguageServer {
             warned_extensions: HashSet::new(),
             diagnostics,
             completion_cache: Mutex::new(None),
-            completion_generation: AtomicU64::new(0),
+            completion_generation: AtomicU64::new(1),
             #[cfg(test)]
             workspace_rebuilds: 0,
         })
@@ -732,7 +733,7 @@ impl RedscriptLanguageServer {
             other_overlays,
             raw_response: response.clone(),
             docs: generated.docs,
-            generation: resolve_generation.unwrap_or(0),
+            generation: resolve_generation,
             adapted_response: None,
         });
         Ok(response)
@@ -793,7 +794,7 @@ impl RedscriptLanguageServer {
         let Some(cached) = cache.as_ref() else {
             return Ok(item);
         };
-        if cached.generation != resolve.generation {
+        if cached.generation != Some(resolve.generation) {
             return Ok(item);
         }
         let Some(doc) = cached.docs.get(resolve.id) else {
@@ -803,7 +804,7 @@ impl RedscriptLanguageServer {
             kind: lsp::MarkupKind::Markdown,
             value: doc.clone(),
         }));
-        ctx.adapt_completion_item(&mut item);
+        ctx.adapt_completion_documentation(&mut item);
         Ok(item)
     }
 
@@ -3983,12 +3984,49 @@ mod tests {
             "documentation should be deferred: {push:?}"
         );
         let data = push.data.clone().expect("deferred doc payload");
-        assert!(data.get("generation").is_some());
-        assert!(data.get("id").is_some());
+        assert!(
+            data.get("generation")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|generation| generation >= 1),
+            "deferred generation must not collide with zero: {data}"
+        );
+        assert!(data.get("id").and_then(serde_json::Value::as_u64).is_some());
 
         let resolved = server.completion_resolve(push.clone(), &ctx).unwrap();
         assert!(resolved.documentation.is_some());
         assert!(resolved.data.is_none(), "resolve must consume the payload");
+
+        // A non-lazy cached response has no deferred docs and must not match a
+        // client-supplied zero generation.
+        let (sender, _receiver) = crossbeam_channel::unbounded();
+        let plain_ctx = LspContext::new(sender);
+        let plain = dot_completions(
+            &mut server,
+            &plain_ctx,
+            &path,
+            "function Test(values: array<Int32>) { values.; }",
+            3,
+        );
+        let item_without_data = {
+            let lsp::CompletionResponse::Array(items) = &*plain else {
+                panic!("expected completion items");
+            };
+            let mut item = items
+                .iter()
+                .find(|item| item.label == "PushBack")
+                .unwrap()
+                .clone();
+            item.documentation = None;
+            item.data = Some(serde_json::json!({ "generation": 0, "id": 0 }));
+            item
+        };
+        assert!(
+            server
+                .completion_resolve(item_without_data, &plain_ctx)
+                .unwrap()
+                .documentation
+                .is_none()
+        );
 
         // A resolve against a superseded response must not attach stale docs.
         let text = "function Test(values: array<Int32>) { values.; }";
@@ -4325,7 +4363,7 @@ mod tests {
             warned_extensions: HashSet::new(),
             diagnostics: DiagnosticTracker::default(),
             completion_cache: Mutex::new(None),
-            completion_generation: AtomicU64::new(0),
+            completion_generation: AtomicU64::new(1),
             workspace_rebuilds: 0,
         }
     }
