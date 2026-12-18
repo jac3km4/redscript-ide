@@ -180,118 +180,9 @@ enum WorkerEvent {
     Error(String),
 }
 
-/// Placeholder [`LanguageServer`] left in `LspServer` while the real one runs on
-/// the worker thread. The protocol loop never calls it; only synchronous test
-/// helpers that run without a worker could.
-#[derive(Default)]
-struct NoopServer;
-
-impl LanguageServer for NoopServer {
-    fn watch_roots(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-
-    fn document_changed(
-        &mut self,
-        _path: PathBuf,
-        _buffer: Option<&Buffer>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn files_changed(&mut self, _paths: Vec<PathBuf>, _ctx: &LspContext) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn check(
-        &mut self,
-        _path: PathBuf,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<Option<DiagnosticBatch>> {
-        Ok(None)
-    }
-
-    fn change_workspace_folders(
-        &mut self,
-        _added: Vec<PathBuf>,
-        _removed: Vec<PathBuf>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn hover(
-        &self,
-        _loc: CodeLocation<'_>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<Option<lsp::Hover>> {
-        Ok(None)
-    }
-
-    fn completion(
-        &self,
-        _loc: CodeLocation<'_>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<Arc<lsp::CompletionResponse>> {
-        Ok(Arc::new(lsp::CompletionResponse::Array(Vec::new())))
-    }
-
-    fn goto_definition(
-        &self,
-        _loc: CodeLocation<'_>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<lsp::GotoDefinitionResponse> {
-        Ok(lsp::GotoDefinitionResponse::Array(Vec::new()))
-    }
-
-    fn document_symbols(
-        &self,
-        _doc: Document<'_>,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<lsp::DocumentSymbolResponse> {
-        Ok(lsp::DocumentSymbolResponse::Nested(Vec::new()))
-    }
-
-    fn workspace_symbol(
-        &self,
-        _query: &str,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<lsp::WorkspaceSymbolResponse> {
-        Ok(lsp::WorkspaceSymbolResponse::Nested(Vec::new()))
-    }
-
-    fn format(
-        &self,
-        _doc: Document<'_>,
-        _tab_size: u16,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<Vec<lsp::TextEdit>> {
-        Ok(Vec::new())
-    }
-
-    fn code_action(
-        &self,
-        _path: PathBuf,
-        _span: Range<u32>,
-        _context: lsp::CodeActionContext,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<Vec<lsp::CodeActionOrCommand>> {
-        Ok(Vec::new())
-    }
-
-    fn code_action_resolve(
-        &self,
-        _action: lsp::CodeAction,
-        _ctx: &LspContext,
-    ) -> anyhow::Result<lsp::CodeAction> {
-        bail!("no code actions")
-    }
-}
-
 pub struct LspServer<'a> {
     connection: Connection,
-    server: Box<dyn LanguageServer + 'a>,
+    server: Option<Box<dyn LanguageServer + 'a>>,
     buffers: Buffers,
     context: LspContext,
     dynamic_watch_files: bool,
@@ -381,7 +272,7 @@ impl LspServer<'_> {
         })?;
         let mut this = LspServer {
             connection,
-            server,
+            server: Some(server),
             context: context.clone(),
             buffers: Buffers::default(),
             dynamic_watch_files,
@@ -417,7 +308,7 @@ impl LspServer<'_> {
         (
             LspServer {
                 connection,
-                server,
+                server: Some(server),
                 buffers,
                 context,
                 dynamic_watch_files,
@@ -441,9 +332,8 @@ impl LspServer<'_> {
     fn run(&mut self) -> anyhow::Result<()> {
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<WorkerCmd>();
         let (event_tx, event_rx) = crossbeam_channel::unbounded::<WorkerEvent>();
-        // The worker owns the real server; the protocol thread keeps this
-        // placeholder and never calls it.
-        let server = std::mem::replace(&mut self.server, Box::new(NoopServer));
+        // The worker owns the real server; the protocol thread only forwards work.
+        let server = self.server.take().context("server already running")?;
         let context = self.context.clone();
         let latest_state_rev = self.latest_state_rev.clone();
         let latest_diag_rev = self.latest_diag_rev.clone();
@@ -1219,7 +1109,11 @@ impl LspServer<'_> {
         if !self.dynamic_watch_files {
             return Ok(());
         }
-        let roots = self.server.watch_roots();
+        let roots = self
+            .server
+            .as_deref()
+            .context("server not running")?
+            .watch_roots();
         self.update_watchers_with(roots)
     }
 
@@ -1276,288 +1170,22 @@ impl LspServer<'_> {
                 "Server is shut down",
             ));
         }
-        match method {
-            lsp::request::HoverRequest::METHOD => {
-                let lsp::HoverParams {
-                    text_document_position_params: params,
-                    ..
-                } = serde_json::from_value(params).map_err(invalid_params)?;
-                let doc = self
-                    .document_location(&params.text_document.uri, params.position)
-                    .map_err(invalid_params)?;
-                response_value(self.server.hover(doc, &self.context).map(|hover| {
-                    hover.map(|mut hover| {
-                        self.context.adapt_hover(&mut hover);
-                        hover
-                    })
-                }))
-            }
-            lsp::request::Completion::METHOD => {
-                let lsp::CompletionParams {
-                    text_document_position: params,
-                    ..
-                } = serde_json::from_value(params).map_err(invalid_params)?;
-                let doc = self
-                    .document_location(&params.text_document.uri, params.position)
-                    .map_err(invalid_params)?;
-                response_value_shared(self.server.completion_for_client(doc, &self.context))
-            }
-            lsp::request::GotoDefinition::METHOD => {
-                let lsp::GotoDefinitionParams {
-                    text_document_position_params: params,
-                    ..
-                } = serde_json::from_value(params).map_err(invalid_params)?;
-                let doc = self
-                    .document_location(&params.text_document.uri, params.position)
-                    .map_err(invalid_params)?;
-                response_value(self.server.goto_definition(doc, &self.context))
-            }
-            lsp::request::DocumentSymbolRequest::METHOD => {
-                let lsp::DocumentSymbolParams { text_document, .. } =
-                    serde_json::from_value(params).map_err(invalid_params)?;
-                let doc = self.document(&text_document.uri).map_err(invalid_params)?;
-                response_value(
-                    self.server
-                        .document_symbols(doc, &self.context)
-                        .map(|symbols| {
-                            self.context
-                                .adapt_document_symbols(symbols, &text_document.uri)
-                        }),
-                )
-            }
-            lsp::request::WorkspaceSymbolRequest::METHOD => {
-                let lsp::WorkspaceSymbolParams { query, .. } =
-                    serde_json::from_value(params).map_err(invalid_params)?;
-                response_value(self.server.workspace_symbol(&query, &self.context))
-            }
-            lsp::request::Formatting::METHOD => {
-                let lsp::DocumentFormattingParams {
-                    text_document,
-                    options,
-                    ..
-                } = serde_json::from_value(params).map_err(invalid_params)?;
-                let doc = self.document(&text_document.uri).map_err(invalid_params)?;
-                response_value(self.server.format(
-                    doc,
-                    // Guard the truncating cast; LSP `tabSize` is a `u32`.
-                    u16::try_from(options.tab_size).unwrap_or(4).max(1),
-                    &self.context,
-                ))
-            }
-            lsp::request::CodeActionRequest::METHOD => {
-                let lsp::CodeActionParams {
-                    text_document,
-                    range,
-                    context,
-                    ..
-                } = serde_json::from_value(params).map_err(invalid_params)?;
-                let path = path_from_uri(&text_document.uri).map_err(invalid_params)?;
-                let range = self
-                    .byte_span(&text_document.uri, range)
-                    .map_err(invalid_params)?;
-                response_value(self.server.code_action(path, range, context, &self.context))
-            }
-            lsp::request::CodeActionResolveRequest::METHOD => {
-                let action = serde_json::from_value(params).map_err(invalid_params)?;
-                response_value(self.server.code_action_resolve(action, &self.context))
-            }
-            lsp::request::ResolveCompletionItem::METHOD => {
-                let item = serde_json::from_value(params).map_err(invalid_params)?;
-                response_value(self.server.completion_resolve(item, &self.context))
-            }
-            lsp::request::Shutdown::METHOD => {
-                let () = serde_json::from_value(params).map_err(invalid_params)?;
-                self.shutdown = true;
-                Ok(Value::Null)
-            }
-            _ => Err(response_error(
-                ErrorCode::MethodNotFound,
-                format!("Unknown request: {method}"),
-            )),
+        if method == lsp::request::Shutdown::METHOD {
+            let () = serde_json::from_value(params).map_err(invalid_params)?;
+            self.shutdown = true;
+            return Ok(Value::Null);
         }
+        let request = self.parse_worker_request(method, params)?;
+        let server = self
+            .server
+            .as_deref_mut()
+            .ok_or_else(|| response_error(ErrorCode::InternalError, "server not running"))?;
+        execute_request(server, request, &self.context)
     }
 
     #[cfg(test)]
-    fn handle(&mut self, message: Message) -> anyhow::Result<()> {
-        match message {
-            Message::Request(request) => {
-                let started = Instant::now();
-                let log_summary = is_summary_method(&request.method);
-                log_request_metadata(&self.context, &request);
-                let response_result = self.dispatch(&request.method, request.params);
-                match &response_result {
-                    Ok(value) => {
-                        if log_summary {
-                            self.context.logger().verbose(|| {
-                                format!(
-                                    "Response method={} id={} {} elapsed_ms={:.3}",
-                                    request.method,
-                                    request.id,
-                                    response_summary(&request.method, value),
-                                    started.elapsed().as_secs_f64() * 1000.0,
-                                )
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        self.context.logger().error(format!(
-                            "Request failed method={} id={} code={} message={} elapsed_ms={:.3}",
-                            request.method,
-                            request.id,
-                            error.code,
-                            error.message,
-                            started.elapsed().as_secs_f64() * 1000.0,
-                        ));
-                    }
-                }
-                self.connection.sender.send(Message::Response(Response {
-                    id: request.id,
-                    response_result,
-                }))?;
-            }
-            Message::Notification(_) if self.shutdown => return Ok(()),
-            Message::Notification(notif) => match notif.method.as_str() {
-                lsp::notification::Initialized::METHOD => {}
-                lsp::notification::Cancel::METHOD => {
-                    let params: lsp::CancelParams = serde_json::from_value(notif.params)?;
-                    self.context.logger().verbose(|| {
-                        format!(
-                            "Cancellation received id={:?}; synchronous request handling may have already sent its response (receipt order does not establish when the client cancelled)",
-                            params.id,
-                        )
-                    });
-                }
-                lsp::notification::DidSaveTextDocument::METHOD => {
-                    let lsp::DidSaveTextDocumentParams {
-                        text_document: doc, ..
-                    } = serde_json::from_value(notif.params)?;
-                    if !is_file_uri(&doc.uri) {
-                        self.context.logger().verbose(|| {
-                            format!(
-                                "Document save ignored (non-file URI) uri={}",
-                                doc.uri.as_str(),
-                            )
-                        });
-                        return Ok(());
-                    }
-                    self.context.logger().verbose(|| {
-                        format!(
-                            "Document save uri={} version={:?}",
-                            doc.uri.as_str(),
-                            self.buffers.get(&doc.uri).and_then(Buffer::version),
-                        )
-                    });
-                    self.server.check(path_from_uri(&doc.uri)?, &self.context)?;
-                }
-                lsp::notification::DidOpenTextDocument::METHOD => {
-                    let lsp::DidOpenTextDocumentParams { text_document: doc } =
-                        serde_json::from_value(notif.params)?;
-                    let uri = doc.uri;
-                    if !is_file_uri(&uri) {
-                        self.context.logger().verbose(|| {
-                            format!(
-                                "Document open ignored (non-file URI) uri={} version={}",
-                                uri.as_str(),
-                                doc.version,
-                            )
-                        });
-                        return Ok(());
-                    }
-                    let path = path_from_uri(&uri)?;
-                    self.context.logger().verbose(|| {
-                        format!("Document open uri={} version={}", uri.as_str(), doc.version,)
-                    });
-                    self.buffers.open(uri.clone(), doc.text, doc.version);
-                    self.server
-                        .document_changed(path, self.buffers.get(&uri), &self.context)?;
-                }
-                lsp::notification::DidCloseTextDocument::METHOD => {
-                    let lsp::DidCloseTextDocumentParams { text_document: doc } =
-                        serde_json::from_value(notif.params)?;
-                    if !is_file_uri(&doc.uri) {
-                        self.context.logger().verbose(|| {
-                            format!(
-                                "Document close ignored (non-file URI) uri={}",
-                                doc.uri.as_str(),
-                            )
-                        });
-                        return Ok(());
-                    }
-                    let path = path_from_uri(&doc.uri)?;
-                    self.context.logger().verbose(|| {
-                        format!(
-                            "Document close uri={} version={:?}",
-                            doc.uri.as_str(),
-                            self.buffers.get(&doc.uri).and_then(Buffer::version),
-                        )
-                    });
-                    self.buffers.remove(&doc.uri);
-                    self.server.document_changed(path, None, &self.context)?;
-                }
-                lsp::notification::DidChangeTextDocument::METHOD => {
-                    if let Some(uri) = self.apply_document_change(notif.params)? {
-                        self.server.document_changed(
-                            path_from_uri(&uri)?,
-                            self.buffers.get(&uri),
-                            &self.context,
-                        )?;
-                    }
-                }
-                lsp::notification::DidChangeWatchedFiles::METHOD => {
-                    let params: lsp::DidChangeWatchedFilesParams =
-                        serde_json::from_value(notif.params)?;
-                    let paths = params
-                        .changes
-                        .into_iter()
-                        .filter(|event| is_file_uri(&event.uri))
-                        .map(|event| path_from_uri(&event.uri))
-                        .collect::<anyhow::Result<Vec<_>>>()?;
-                    if !paths.is_empty() {
-                        self.server.files_changed(paths, &self.context)?;
-                    }
-                }
-                lsp::notification::DidChangeConfiguration::METHOD => {
-                    self.server.files_changed(vec![], &self.context)?;
-                }
-                lsp::notification::DidChangeWorkspaceFolders::METHOD => {
-                    let lsp::DidChangeWorkspaceFoldersParams { event } =
-                        serde_json::from_value(notif.params)?;
-                    let added = workspace_folder_paths(event.added, &self.context)?;
-                    let removed = workspace_folder_paths(event.removed, &self.context)?;
-                    if !added.is_empty() || !removed.is_empty() {
-                        self.server
-                            .change_workspace_folders(added, removed, &self.context)?;
-                    }
-                }
-
-                _ => {
-                    self.context.logger().info(format!(
-                        "Received an unexpected notification: {}",
-                        notif.method
-                    ));
-                }
-            },
-            Message::Response(response)
-                if response.id == RequestId::from("source-watchers".to_owned())
-                    || response.id == RequestId::from("remove-source-watchers".to_owned()) =>
-            {
-                if let Err(error) = response.response_result {
-                    self.context.logger().error(format!(
-                        "Could not register source watchers: {}",
-                        error.message
-                    ));
-                }
-            }
-            Message::Response(response) => {
-                self.context
-                    .logger()
-                    .info(format!("Received an unexpected response: {}", response.id));
-            }
-        };
-        if !self.shutdown {
-            self.update_watchers()?;
-        }
-        Ok(())
+    fn set_server(&mut self, server: impl LanguageServer + 'static) {
+        self.server = Some(Box::new(server));
     }
 
     fn apply_document_change(&mut self, params: Value) -> anyhow::Result<Option<lsp::Uri>> {
@@ -1622,20 +1250,6 @@ impl LspServer<'_> {
         let path = path_from_uri(uri)?;
         let content = self.buffers.get(uri).context("URI not found")?;
         Ok(Document::new(path, content))
-    }
-
-    #[cfg(test)]
-    fn document_location(
-        &self,
-        uri: &lsp::Uri,
-        pos: lsp::Position,
-    ) -> anyhow::Result<CodeLocation<'_>> {
-        let document = self.document(uri)?;
-        let pos = document
-            .buffer
-            .byte_offset(pos.line, pos.character)
-            .context("position not found")?;
-        Ok(CodeLocation::new(document, pos))
     }
 
     fn byte_span(&self, uri: &lsp::Uri, range: lsp::Range) -> anyhow::Result<Range<u32>> {
@@ -2967,7 +2581,7 @@ mod tests {
         (
             LspServer {
                 connection,
-                server: Box::<StubServer>::default(),
+                server: Some(Box::<StubServer>::default()),
                 buffers,
                 context,
                 dynamic_watch_files: false,
@@ -3151,7 +2765,7 @@ mod tests {
                 items.clone()
             };
             let (mut server, _client) = memory_server();
-            server.server = Box::new(StubServer {
+            server.set_server(StubServer {
                 hover: Some(Some(serde_json::from_value(hover.clone()).unwrap())),
                 completion: Some(serde_json::from_value(source.clone()).unwrap()),
                 ..Default::default()
@@ -3262,7 +2876,7 @@ mod tests {
         ]);
         let (mut server, _client) = memory_server();
         let events = Arc::new(Mutex::new(vec![]));
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             document_symbols: Some(serde_json::from_value(source.clone()).unwrap()),
             events: Some(events.clone()),
             ..Default::default()
@@ -3300,7 +2914,7 @@ mod tests {
         assert_eq!(capabilities["documentSymbolProvider"], true);
 
         // A server already returning SymbolInformation needs no adaptation.
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             document_symbols: Some(lsp::DocumentSymbolResponse::Flat(
                 serde_json::from_value(flat.clone()).unwrap(),
             )),
@@ -3318,7 +2932,7 @@ mod tests {
     fn code_action_dispatch_preserves_context_and_converts_utf16_range() {
         let (mut server, _client) = memory_server();
         let events = Arc::new(Mutex::new(vec![]));
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             events: Some(events.clone()),
             ..Default::default()
         });
@@ -3380,7 +2994,7 @@ mod tests {
     #[test]
     fn code_action_dispatch_inlines_edits_without_lazy_edit_support() {
         let (mut server, _client) = memory_server();
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             code_actions: vec![lsp::CodeAction {
                 title: "Fix".into(),
                 kind: Some(lsp::CodeActionKind::QUICKFIX),
@@ -3408,7 +3022,7 @@ mod tests {
     #[test]
     fn code_action_dispatch_and_resolve_negotiate_lazy_edits() {
         let (mut server, _client) = memory_server();
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             code_actions: vec![lsp::CodeAction {
                 title: "Fix".into(),
                 kind: Some(lsp::CodeActionKind::QUICKFIX),
@@ -3462,7 +3076,7 @@ mod tests {
         };
 
         // Resolve support without `documentChanges` produces a `changes` edit.
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             code_actions: vec![action(json!({"fix": 1}))],
             ..Default::default()
         });
@@ -3493,7 +3107,7 @@ mod tests {
 
         // A stale fix is disabled only when the client advertises disabledSupport.
         for (disabled_support, expect_disabled) in [(false, false), (true, true)] {
-            server.server = Box::new(StubServer {
+            server.set_server(StubServer {
                 code_actions: vec![action(json!({"stale": true}))],
                 ..Default::default()
             });
@@ -3631,7 +3245,7 @@ mod tests {
 
     fn record_changes(server: &mut LspServer<'_>) -> Arc<Mutex<Vec<String>>> {
         let events = Arc::new(Mutex::new(Vec::new()));
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             allow_document_changes: true,
             events: Some(events.clone()),
             ..Default::default()
@@ -3902,7 +3516,6 @@ mod tests {
 
     #[test]
     fn hover_and_completion_logs_metadata_and_summary_only() {
-        let (mut server, client) = memory_server();
         for (id, method, hover_contents, completion, expected) in [
             (
                 0,
@@ -3933,25 +3546,26 @@ mod tests {
                 "completion_count=0",
             ),
         ] {
-            server.server = Box::new(StubServer {
+            let (mut server, client) = memory_server();
+            server.set_server(StubServer {
                 hover: Some(hover_contents.map(|contents| {
                     serde_json::from_value(json!({ "contents": contents })).unwrap()
                 })),
                 completion: Some(serde_json::from_value(completion).unwrap()),
                 ..Default::default()
             });
-            server
-                .handle(Message::Request(lsp_server::Request::new(
-                    id.into(),
-                    method.into(),
-                    json!({
-                        "textDocument": { "uri": "file:///C:/test.reds" },
-                        "position": { "line": 0, "character": 3 },
-                        "context": { "triggerKind": 2, "triggerCharacter": "." },
-                        "private": "PRIVATE_PARAMS"
-                    }),
-                )))
-                .unwrap();
+            send_request(
+                &client,
+                id,
+                method,
+                json!({
+                    "textDocument": { "uri": "file:///C:/test.reds" },
+                    "position": { "line": 0, "character": 3 },
+                    "context": { "triggerKind": 2, "triggerCharacter": "." },
+                    "private": "PRIVATE_PARAMS"
+                }),
+            );
+            let handle = std::thread::spawn(move || server.run());
             let incoming = receive_log(&client, lsp::MessageType::INFO);
             for expected in [
                 format!("id={id}"),
@@ -3983,32 +3597,38 @@ mod tests {
                 assert_eq!(response.response_result.unwrap(), Value::Null);
             }
             assert!(client.receiver.try_recv().is_err());
+            queue_shutdown(&client);
+            handle.join().unwrap().unwrap();
         }
     }
 
     #[test]
     fn cancellation_logs_request_id_without_an_unexpected_notification() {
         let (mut server, client) = memory_server();
-        server
-            .handle(Message::Notification(lsp_server::Notification::new(
+        client
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
                 lsp::notification::Cancel::METHOD.into(),
                 json!({ "id": 42 }),
             )))
             .unwrap();
+        queue_shutdown(&client);
+        server.run().unwrap();
         let log = receive_log(&client, lsp::MessageType::INFO);
-        assert!(log.contains("Cancellation received id=Number(42)"), "{log}");
+        assert!(log.contains("Cancellation received id=42"), "{log}");
+        receive_response(&client, 99);
         assert!(client.receiver.try_recv().is_err());
     }
 
     #[test]
     fn document_logs_versions_and_ignored_changes_without_source() {
         let (mut server, client) = memory_server();
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             allow_document_changes: true,
             ..Default::default()
         });
         let uri = "file:///C:/document.reds";
-        for (method, params, expected) in [
+        let cases = [
             (
                 lsp::notification::DidOpenTextDocument::METHOD,
                 json!({ "textDocument": { "uri": uri, "languageId": "redscript", "version": 3, "text": "PRIVATE_SOURCE" } }),
@@ -4044,13 +3664,20 @@ mod tests {
                 json!({ "textDocument": { "uri": uri, "version": 5 }, "contentChanges": [{ "text": "PRIVATE_CLOSED" }] }),
                 "Document change ignored (not open)",
             ),
-        ] {
-            server
-                .handle(Message::Notification(lsp_server::Notification::new(
-                    method.into(),
+        ];
+        for (method, params, _) in &cases {
+            client
+                .sender
+                .send(Message::Notification(lsp_server::Notification::new(
+                    (*method).into(),
                     params.clone(),
                 )))
                 .unwrap();
+        }
+        queue_shutdown(&client);
+        server.run().unwrap();
+
+        for (_, params, expected) in &cases {
             let log = receive_log(&client, lsp::MessageType::INFO);
             assert!(log.starts_with(expected), "{log}");
             assert!(log.contains(uri));
@@ -4064,18 +3691,11 @@ mod tests {
             }
             if expected.ends_with("(stale)") {
                 assert!(log.contains("current_version=Some(4)"));
-                assert_eq!(
-                    server
-                        .buffers
-                        .get(&uri.parse().unwrap())
-                        .unwrap()
-                        .contents()
-                        .to_string(),
-                    "PRIVATE_CHANGE"
-                );
             }
             assert!(!log.contains("PRIVATE"));
         }
+        receive_response(&client, 99);
+        assert!(server.buffers.get(&uri.parse().unwrap()).is_none());
         assert!(client.receiver.try_recv().is_err());
     }
 
@@ -4084,7 +3704,7 @@ mod tests {
         let (mut server, client) = memory_server();
         let events = record_changes(&mut server);
         let uri = "untitled:Untitled-1";
-        for (method, params, expected) in [
+        let cases = [
             (
                 lsp::notification::DidOpenTextDocument::METHOD,
                 json!({ "textDocument": { "uri": uri, "languageId": "redscript", "version": 1, "text": "func Test() {}" } }),
@@ -4105,28 +3725,37 @@ mod tests {
                 json!({ "textDocument": { "uri": uri } }),
                 "Document close ignored (non-file URI)",
             ),
-        ] {
-            server
-                .handle(Message::Notification(lsp_server::Notification::new(
-                    method.into(),
-                    params,
+        ];
+        for (method, params, _) in &cases {
+            client
+                .sender
+                .send(Message::Notification(lsp_server::Notification::new(
+                    (*method).into(),
+                    params.clone(),
                 )))
                 .unwrap();
-            let log = receive_log(&client, lsp::MessageType::INFO);
-            assert!(log.starts_with(expected), "{log}");
-            assert!(server.buffers.get(&uri.parse().unwrap()).is_none());
         }
-        server
-            .handle(Message::Notification(lsp_server::Notification::new(
+        client
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
                 lsp::notification::DidChangeWatchedFiles::METHOD.into(),
                 json!({
                     "changes": [
                         { "uri": "git:/repo/test.reds", "type": 2 },
-                        { "uri": "file:///C:/test.reds", "type": 2 }
+                        { "uri": "file:///C:/watched.reds", "type": 2 }
                     ]
                 }),
             )))
             .unwrap();
+        queue_shutdown(&client);
+        server.run().unwrap();
+
+        for (_, _, expected) in cases {
+            let log = receive_log(&client, lsp::MessageType::INFO);
+            assert!(log.starts_with(expected), "{log}");
+            assert!(server.buffers.get(&uri.parse().unwrap()).is_none());
+        }
+        receive_response(&client, 99);
         assert_eq!(*events.lock().unwrap(), ["files:1"]);
         assert!(client.receiver.try_recv().is_err());
     }
@@ -4136,8 +3765,9 @@ mod tests {
         let (mut server, client) = memory_server();
         let events = record_changes(&mut server);
         let uri = "file:///C:/test.reds";
-        server
-            .handle(Message::Notification(lsp_server::Notification::new(
+        client
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
                 lsp::notification::DidChangeTextDocument::METHOD.into(),
                 json!({
                     "textDocument": { "uri": uri, "version": 2 },
@@ -4148,6 +3778,8 @@ mod tests {
                 }),
             )))
             .unwrap();
+        queue_shutdown(&client);
+        server.run().unwrap();
         let log = receive_log(&client, lsp::MessageType::ERROR);
         assert!(
             log.contains("Document change rejected (invalid range"),
@@ -4160,6 +3792,7 @@ mod tests {
             "{popup}"
         );
         assert!(popup.contains("reopen or save"), "{popup}");
+        receive_response(&client, 99);
         assert!(events.lock().unwrap().is_empty());
         let buffer = server.buffers.get(&uri.parse().unwrap()).unwrap();
         assert_eq!(buffer.contents().to_string(), "é😀test");
@@ -4451,18 +4084,52 @@ mod tests {
     fn dynamic_watcher_registration_tracks_workspace_folders() {
         let (mut server, client) = memory_server();
         server.dynamic_watch_files = true;
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             watch_roots: vec![PathBuf::from("C:/workspace")],
             ..Default::default()
         });
+        // Mirrors `spawn`: registration happens before the protocol loop starts.
+        server.update_watchers().unwrap();
 
-        server
-            .handle(Message::Notification(lsp_server::Notification::new(
+        client
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
                 lsp::notification::Initialized::METHOD.into(),
                 Value::Null,
             )))
             .unwrap();
-        let register = receive_request(&client);
+        client
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
+                lsp::notification::DidChangeWorkspaceFolders::METHOD.into(),
+                json!({"event": {
+                    "added": [{"uri": "file:///C:/other", "name": "other"}],
+                    "removed": [{"uri": "file:///C:/workspace", "name": "workspace"}],
+                }}),
+            )))
+            .unwrap();
+        // Acknowledging the registration must not re-register unchanged roots.
+        client
+            .sender
+            .send(Message::Response(Response {
+                id: RequestId::from("source-watchers".to_owned()),
+                response_result: Ok(Value::Null),
+            }))
+            .unwrap();
+        queue_shutdown(&client);
+        server.run().unwrap();
+
+        let mut requests = Vec::new();
+        for message in client.receiver.try_iter() {
+            match message {
+                Message::Request(request) => requests.push(request),
+                Message::Response(response) => assert_eq!(response.id, RequestId::from(99)),
+                other => panic!("unexpected message: {other:?}"),
+            }
+        }
+        assert_eq!(requests.len(), 3, "{requests:?}");
+
+        let register = &requests[0];
         assert_eq!(register.id, RequestId::from("source-watchers".to_owned()));
         assert_eq!(register.method, lsp::request::RegisterCapability::METHOD);
         assert_eq!(register.params["registrations"][0]["id"], "source-watchers");
@@ -4479,16 +4146,7 @@ mod tests {
             ]
         );
 
-        server
-            .handle(Message::Notification(lsp_server::Notification::new(
-                lsp::notification::DidChangeWorkspaceFolders::METHOD.into(),
-                json!({"event": {
-                    "added": [{"uri": "file:///C:/other", "name": "other"}],
-                    "removed": [{"uri": "file:///C:/workspace", "name": "workspace"}],
-                }}),
-            )))
-            .unwrap();
-        let unregister = receive_request(&client);
+        let unregister = &requests[1];
         assert_eq!(
             unregister.id,
             RequestId::from("remove-source-watchers".to_owned())
@@ -4505,7 +4163,8 @@ mod tests {
             unregister.params["unregisterations"][0]["method"],
             lsp::notification::DidChangeWatchedFiles::METHOD
         );
-        let register = receive_request(&client);
+
+        let register = &requests[2];
         assert_eq!(register.id, RequestId::from("source-watchers".to_owned()));
         assert_eq!(
             register_watcher_globs(&register.params),
@@ -4515,25 +4174,17 @@ mod tests {
                 "C:/other/.redscript",
             ]
         );
-
-        // Acknowledging the registration must not re-register unchanged roots.
-        server
-            .handle(Message::Response(Response {
-                id: RequestId::from("source-watchers".to_owned()),
-                response_result: Ok(Value::Null),
-            }))
-            .unwrap();
-        assert!(client.receiver.try_recv().is_err());
     }
 
     #[test]
     fn watcher_registration_is_skipped_without_dynamic_registration() {
         let (mut server, client) = memory_server();
         assert!(!server.dynamic_watch_files);
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             watch_roots: vec![PathBuf::from("C:/workspace")],
             ..Default::default()
         });
+        server.update_watchers().unwrap();
         for (method, params) in [
             (lsp::notification::Initialized::METHOD, Value::Null),
             (
@@ -4544,14 +4195,23 @@ mod tests {
                 }}),
             ),
         ] {
-            server
-                .handle(Message::Notification(lsp_server::Notification::new(
+            client
+                .sender
+                .send(Message::Notification(lsp_server::Notification::new(
                     method.into(),
                     params,
                 )))
                 .unwrap();
         }
-        assert!(client.receiver.try_recv().is_err());
+        queue_shutdown(&client);
+        server.run().unwrap();
+        let messages: Vec<_> = client.receiver.try_iter().collect();
+        assert!(
+            messages
+                .iter()
+                .all(|message| !matches!(message, Message::Request(_))),
+            "{messages:?}"
+        );
     }
 
     #[test]
@@ -4783,7 +4443,7 @@ mod tests {
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let events = Arc::new(Mutex::new(Vec::new()));
-        server.server = Box::new(BlockingStubServer {
+        server.set_server(BlockingStubServer {
             entered: entered.clone(),
             release: release.clone(),
             events: events.clone(),
@@ -4908,7 +4568,7 @@ mod tests {
         let (mut server, client) = memory_server();
         server.startup_pending = true;
         let path = PathBuf::from("C:/test.reds");
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             startup_batch: Some(DiagnosticBatch {
                 compiler: BTreeMap::from([(
                     path.clone(),
@@ -4971,7 +4631,7 @@ mod tests {
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
         let events = Arc::new(Mutex::new(Vec::new()));
-        server.server = Box::new(StubServer {
+        server.set_server(StubServer {
             startup_batch: Some(batch),
             startup_entered: Some(entered.clone()),
             startup_release: Some(release.clone()),
