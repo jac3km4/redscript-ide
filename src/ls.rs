@@ -109,6 +109,21 @@ struct CachedCompletion {
     adapted_response: Option<(CompletionPresentation, Arc<lsp::CompletionResponse>)>,
 }
 
+/// Case-insensitive substring match used by `workspace/symbol` queries.
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.is_ascii() {
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+    } else {
+        haystack.to_lowercase().contains(&needle.to_lowercase())
+    }
+}
+
 /// Orders a file's edits by position so `TextEdit` ordering is deterministic.
 /// The LSP applies edits in array order, and diagnostic-span iteration order
 /// (hash-map backed) is otherwise unspecified.
@@ -840,7 +855,7 @@ impl RedscriptLanguageServer {
             let funcs = syms
                 .free_functions()
                 .filter_map(|e| Some((*e.name(), e.func().span()?)))
-                .filter(|(name, _)| name.as_ref().last().is_some_and(|n| n.contains(query)))
+                .filter(|(name, _)| contains_ignore_ascii_case(&name.to_string(), query))
                 .filter_map(|(name, span)| {
                     #[allow(deprecated)]
                     Some(lsp::SymbolInformation {
@@ -865,7 +880,7 @@ impl RedscriptLanguageServer {
                 };
                 let mut push =
                     |name: &str, kind, span: Option<Span>, container: Option<TypeId<'_>>| {
-                        if name.contains(query)
+                        if contains_ignore_ascii_case(name, query)
                             && let Some(location) =
                                 span.and_then(|span| span_location(span, sources, ctx))
                         {
@@ -2058,14 +2073,51 @@ mod tests {
             1
         );
         assert!(symbols.iter().all(|symbol| symbol.name != "Int32"));
-        let lsp::WorkspaceSymbolResponse::Flat(filtered) =
-            server.workspace_symbols("nativeV", &ctx).unwrap()
-        else {
-            panic!("expected flat workspace symbols");
-        };
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].name, "nativeValue");
-        assert_eq!(filtered[0].container_name.as_deref(), Some("NativeOwner"));
+        for (query, expected) in [
+            (
+                "",
+                &[
+                    "Symbols.Owner",
+                    "Symbols.Record",
+                    "Symbols.Choice",
+                    "Symbols.Global",
+                    "NativeOwner",
+                    "NativeRecord",
+                    "NativeChoice",
+                ][..],
+            ),
+            ("nativev", &["nativeValue"]),
+            ("symbols.global", &["Symbols.Global"]),
+            ("OWNER", &["Symbols.Owner", "NativeOwner"]),
+            ("act", &["Act"]),
+        ] {
+            let lsp::WorkspaceSymbolResponse::Flat(filtered) =
+                server.workspace_symbols(query, &ctx).unwrap()
+            else {
+                panic!("expected flat workspace symbols");
+            };
+            let names: Vec<_> = filtered.iter().map(|s| s.name.as_str()).collect();
+            for expected in expected {
+                assert!(
+                    names.contains(expected),
+                    "query {query:?} missed {expected}: {names:?}"
+                );
+            }
+            if query == "nativev" {
+                assert_eq!(filtered.len(), 1);
+                assert_eq!(filtered[0].name, "nativeValue");
+                assert_eq!(filtered[0].container_name.as_deref(), Some("NativeOwner"));
+            }
+            if query == "symbols.global" {
+                assert!(names.contains(&"Symbols.Global"), "{names:?}");
+            }
+            if query == "act" {
+                assert_eq!(filtered.iter().filter(|s| s.name == "Act").count(), 2);
+            }
+            if query == "OWNER" {
+                assert_eq!(filtered.len(), 2);
+            }
+        }
     }
 
     #[test]
