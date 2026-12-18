@@ -513,6 +513,39 @@ mod tests {
         assert!(at.definition_span().is_none());
         assert_eq!(at.display().to_string(), "");
     }
+
+    #[test]
+    fn doc_display_dedents_only_non_empty_lines() {
+        for (doc, expected) in [
+            (&[][..], ""),
+            (
+                &["/// First.", "///", "/// Second."],
+                "---\nFirst.\n\nSecond.\n",
+            ),
+            (
+                &["/// Intro:", "///", "///     code()"],
+                "---\nIntro:\n\n    code()\n",
+            ),
+            (
+                &["/// Café 😀", "///", "/// Naïve"],
+                "---\nCafé 😀\n\nNaïve\n",
+            ),
+            (
+                &["///", "/// Indented", "///   more"],
+                "---\n\nIndented\n  more\n",
+            ),
+            (
+                &["/// First.", "", "/// Second."],
+                "---\nFirst.\n\nSecond.\n",
+            ),
+            (
+                &["///   all indented", "///     more", "///"],
+                "---\nall indented\n  more\n\n",
+            ),
+        ] {
+            assert_eq!(DocDisplay::new(doc).to_string(), expected);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -532,17 +565,26 @@ impl fmt::Display for DocDisplay<'_, '_> {
             return Ok(());
         }
         writeln!(f, "---")?;
-        let shared_prefix = self
+        fn strip(line: &str) -> &str {
+            line.strip_prefix("///").unwrap_or(line)
+        }
+        let shared_indent = self
             .doc
             .iter()
-            .map(|&line| {
-                let trimmed = line.strip_prefix("///").unwrap_or(line).trim_ascii_start();
-                line.len() - trimmed.len()
+            .filter_map(|&line| {
+                let stripped = strip(line);
+                let trimmed = stripped.trim_ascii_start();
+                (!trimmed.is_empty()).then_some(stripped.len() - trimmed.len())
             })
             .min()
             .unwrap_or(0);
         for line in self.doc {
-            writeln!(f, "{}", &line[shared_prefix..])?;
+            let stripped = strip(line);
+            if stripped.trim_ascii_start().is_empty() {
+                writeln!(f)?;
+            } else {
+                writeln!(f, "{}", &stripped[shared_indent..])?;
+            }
         }
         Ok(())
     }

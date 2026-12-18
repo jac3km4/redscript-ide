@@ -66,6 +66,9 @@ pub struct RedscriptLanguageServer {
     reported_config_warnings: BTreeSet<String>,
     io_warnings: BTreeSet<String>,
     reported_io_warnings: BTreeSet<String>,
+    /// Warnings contributed by standalone read failures, keyed by path so a
+    /// recovered standalone file can drop its warning before the next reload.
+    standalone_io_warnings: BTreeMap<PathBuf, String>,
     /// Standalone paths that are analyzed, including ones whose last read failed.
     tracked_standalone_paths: HashSet<PathBuf>,
     /// Snapshot of the whole workspace, rebuilt on discovery or overlay changes.
@@ -237,6 +240,7 @@ impl RedscriptLanguageServer {
             reported_config_warnings: BTreeSet::new(),
             io_warnings,
             reported_io_warnings: BTreeSet::new(),
+            standalone_io_warnings: BTreeMap::new(),
             tracked_standalone_paths: HashSet::new(),
             cached_fixes: HashMap::new(),
             overlays: HashMap::new(),
@@ -391,7 +395,7 @@ impl RedscriptLanguageServer {
                 self.workspace_rebuilds += 1;
             }
             if reload {
-                self.completion_cache.lock().unwrap().take();
+                self.completion_cache().take();
                 workspace_reads.clear();
                 io_warnings.clear();
             }
@@ -441,6 +445,10 @@ impl RedscriptLanguageServer {
             let mut reusable = std::mem::take(&mut self.standalone_snapshots);
             let mut standalone = HashMap::with_capacity(paths.len());
             let mut active_standalone_paths = HashSet::new();
+            for warning in self.standalone_io_warnings.values() {
+                io_warnings.remove(warning);
+            }
+            let mut standalone_io_warnings = BTreeMap::new();
             for path in paths {
                 let text = self
                     .overlays
@@ -471,15 +479,21 @@ impl RedscriptLanguageServer {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => {
                         active_standalone_paths.insert(path.clone());
+                        let mut warnings = BTreeSet::new();
                         record_source_read_error(
                             &path,
                             &error,
                             &mut standalone_reads,
-                            &mut io_warnings,
+                            &mut warnings,
                         );
+                        if let Some(warning) = warnings.into_iter().next() {
+                            standalone_io_warnings.insert(path.clone(), warning);
+                        }
                     }
                 }
             }
+            io_warnings.extend(standalone_io_warnings.values().cloned());
+            self.standalone_io_warnings = standalone_io_warnings;
             // Drop read errors for paths that are no longer active.
             standalone_reads.retain(|path, _| active_standalone_paths.contains(path));
             self.standalone_snapshots = standalone;
@@ -669,6 +683,12 @@ impl RedscriptLanguageServer {
         )
     }
 
+    fn completion_cache(&self) -> std::sync::MutexGuard<'_, Option<CachedCompletion>> {
+        self.completion_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn completion_at(
         &self,
         loc: CodeLocation<'_>,
@@ -698,21 +718,28 @@ impl RedscriptLanguageServer {
         });
         let path = dialect::identity(loc.doc().path());
         let dot_offset = member.start;
-        if let Some(cached) = self.completion_cache.lock().unwrap().as_ref()
-            && cached.path == path
-            && cached.dot_offset == dot_offset
-            && cached.source_without_member.len() == contents.len() - member.len()
-            && cached
-                .source_without_member
-                .starts_with(&contents[..dot_offset])
-            && cached
-                .source_without_member
-                .ends_with(&contents[member.end..])
-            && overlays_match(&cached.other_overlays, &self.overlays, &path)
-        {
+        if let Some(cached) = {
+            let cache = self.completion_cache();
+            if let Some(cached) = cache.as_ref()
+                && cached.path == path
+                && cached.dot_offset == dot_offset
+                && cached.source_without_member.len() == contents.len() - member.len()
+                && cached
+                    .source_without_member
+                    .starts_with(&contents[..dot_offset])
+                && cached
+                    .source_without_member
+                    .ends_with(&contents[member.end..])
+                && overlays_match(&cached.other_overlays, &self.overlays, &path)
+            {
+                Some(cached.raw_response.clone())
+            } else {
+                None
+            }
+        } {
             ctx.logger()
                 .verbose(|| "Completion analysis=reused member results".to_owned());
-            return Ok(cached.raw_response.clone());
+            return Ok(cached);
         }
         // Only allocate the stripped source and overlay snapshot on a miss.
         let source_without_member = {
@@ -741,7 +768,7 @@ impl RedscriptLanguageServer {
             ctx,
         )?;
         let response = Arc::new(lsp::CompletionResponse::Array(generated.items));
-        *self.completion_cache.lock().unwrap() = Some(CachedCompletion {
+        *self.completion_cache() = Some(CachedCompletion {
             path,
             dot_offset,
             source_without_member,
@@ -767,7 +794,7 @@ impl RedscriptLanguageServer {
     ) -> anyhow::Result<Arc<lsp::CompletionResponse>> {
         let response = self.completion_at(loc, ctx)?;
         let presentation = ctx.completion_presentation();
-        let mut cache = self.completion_cache.lock().unwrap();
+        let mut cache = self.completion_cache();
         if let Some(cached) = cache.as_mut()
             && Arc::ptr_eq(&cached.raw_response, &response)
             && let Some((key, adapted)) = &cached.adapted_response
@@ -805,7 +832,7 @@ impl RedscriptLanguageServer {
             return Ok(item);
         };
         item.data = None;
-        let cache = self.completion_cache.lock().unwrap();
+        let cache = self.completion_cache();
         let Some(cached) = cache.as_ref() else {
             return Ok(item);
         };
@@ -993,7 +1020,9 @@ impl RedscriptLanguageServer {
         if let Some(formatted) = formatted
             && formatted != file.source()
         {
-            let end = crate::positions::position(file.source(), file.source().len() as u32)
+            let end_offset =
+                u32::try_from(file.source().len()).context("document exceeds 4 GiB")?;
+            let end = crate::positions::file_position(file, end_offset)
                 .context("invalid document end")?;
             let edit =
                 lsp::TextEdit::new(lsp::Range::new(lsp::Position::new(0, 0), end), formatted);
@@ -4404,6 +4433,7 @@ mod tests {
             reported_config_warnings: BTreeSet::new(),
             io_warnings: BTreeSet::new(),
             reported_io_warnings: BTreeSet::new(),
+            standalone_io_warnings: BTreeMap::new(),
             tracked_standalone_paths: HashSet::new(),
             workspace_snapshot: AnalysisSnapshot::default(),
             cached_fixes: HashMap::new(),
@@ -5531,6 +5561,49 @@ mod tests {
                     && serde_json::from_value::<lsp::PublishDiagnosticsParams>(notif.params.clone())
                         .is_ok_and(|p| p.uri == dotfile_uri && !p.diagnostics.is_empty()))
         }));
+    }
+
+    #[test]
+    fn standalone_read_warning_can_repeat_after_recovery() {
+        let (_temp, mut server, ctx, receiver) = fixture();
+        let external = tempdir();
+        let bad = dialect::identity(&external.path().join("bad.reds"));
+        server.tracked_standalone_paths.insert(bad.clone());
+        let warnings =
+            |receiver: &crossbeam_channel::Receiver<lsp_server::Message>| -> Vec<String> {
+                receiver
+                    .try_iter()
+                    .filter_map(|msg| match msg {
+                        lsp_server::Message::Notification(notif)
+                            if notif.method == "window/logMessage" =>
+                        {
+                            serde_json::from_value::<lsp::LogMessageParams>(notif.params)
+                                .ok()
+                                .filter(|p| p.typ == lsp::MessageType::WARNING)
+                                .map(|p| p.message)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+        let is_encoding_warning =
+            |warning: &String| warning.contains("bad.reds") && warning.contains("not valid UTF-8");
+
+        fs::write(&bad, b"public class Bad { \xff }").unwrap();
+        server.rebuild_scoped(&ctx, false, false, true).unwrap();
+        let logs = warnings(&receiver);
+        assert!(logs.iter().any(is_encoding_warning), "{logs:?}");
+        assert!(server.io_warnings.iter().any(is_encoding_warning));
+
+        fs::write(&bad, "public class Good {}").unwrap();
+        server.rebuild_scoped(&ctx, false, false, true).unwrap();
+        assert!(!server.io_warnings.iter().any(is_encoding_warning));
+        assert!(!server.reported_io_warnings.iter().any(is_encoding_warning));
+
+        fs::write(&bad, b"public class Bad { \xff }").unwrap();
+        server.rebuild_scoped(&ctx, false, false, true).unwrap();
+        let logs = warnings(&receiver);
+        assert!(logs.iter().any(is_encoding_warning), "{logs:?}");
     }
 
     #[test]
