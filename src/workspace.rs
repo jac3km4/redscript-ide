@@ -260,7 +260,11 @@ pub(crate) fn config_diagnostic(range: lsp::Range, message: String) -> lsp::Diag
     }
 }
 
-pub(crate) fn inspect_source_root_templates(roots: &[String], dotfile_path: &Path) -> Vec<String> {
+fn inspect_source_root_templates_with(
+    roots: &[String],
+    dotfile_path: &Path,
+    mut env_exists: impl FnMut(&str) -> bool,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     for template in roots {
         let mut chars = template.char_indices().peekable();
@@ -292,7 +296,7 @@ pub(crate) fn inspect_source_root_templates(roots: &[String], dotfile_path: &Pat
                         dotfile_path.display()
                     ));
                     break;
-                } else if std::env::var_os(trimmed).is_none() {
+                } else if !env_exists(trimmed) {
                     warnings.push(format!(
                         "Environment variable '{trimmed}' referenced in '{}' source_roots is not set; expanding it to an empty string.",
                         dotfile_path.display()
@@ -302,6 +306,10 @@ pub(crate) fn inspect_source_root_templates(roots: &[String], dotfile_path: &Pat
         }
     }
     warnings
+}
+
+pub(crate) fn inspect_source_root_templates(roots: &[String], dotfile_path: &Path) -> Vec<String> {
+    inspect_source_root_templates_with(roots, dotfile_path, |name| std::env::var_os(name).is_some())
 }
 
 #[derive(Debug)]
@@ -316,5 +324,185 @@ impl FileResolution<'_> {
             Self::Workspace(ws) => Some(ws),
             Self::NonWorkspace => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dotfile_path() -> &'static Path {
+        Path::new("/workspace/.redscript")
+    }
+
+    #[test]
+    fn source_root_templates_query_env_without_global_state() {
+        let roots = ["{SET_VAR}/scripts".to_owned(), "{ PADDED }/lib".to_owned()];
+        let warnings = inspect_source_root_templates_with(&roots, dotfile_path(), |name| {
+            matches!(name, "SET_VAR" | "PADDED")
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let warnings = inspect_source_root_templates_with(
+            &["{MISSING_VAR}/scripts".to_owned()],
+            dotfile_path(),
+            |_| false,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("MISSING_VAR"));
+        assert!(warnings[0].contains("not set"));
+        assert!(warnings[0].contains(&dotfile_path().display().to_string()));
+    }
+
+    #[test]
+    fn source_root_templates_handle_escapes_malformed_and_multiple_vars() {
+        let warnings = inspect_source_root_templates_with(
+            &[r"\{NOT_A_VAR}".to_owned(), r"\\{REAL_VAR}".to_owned()],
+            dotfile_path(),
+            |name| {
+                assert_eq!(name, "REAL_VAR");
+                true
+            },
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        for template in ["{UNCLOSED", "{}", "{   }"] {
+            let warnings =
+                inspect_source_root_templates_with(&[template.to_owned()], dotfile_path(), |_| {
+                    unreachable!("malformed template must not query the environment")
+                });
+            assert_eq!(warnings.len(), 1, "{template}: {warnings:?}");
+            assert!(warnings[0].contains("Malformed template"), "{warnings:?}");
+            assert!(warnings[0].contains(template), "{warnings:?}");
+        }
+
+        let warnings =
+            inspect_source_root_templates_with(&["{A}/{B}".to_owned()], dotfile_path(), |_| false);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("'A'")));
+        assert!(warnings.iter().any(|w| w.contains("'B'")));
+    }
+
+    #[test]
+    fn workspace_config_load_missing_and_valid_dotfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = WorkspaceConfig::load(dir.path(), None);
+        assert!(missing.diagnostic.is_none());
+        assert!(missing.warnings.is_empty());
+
+        fs::write(
+            dir.path().join(".redscript"),
+            r#"
+source_roots = ["src", "lib"]
+[format]
+indent = 3
+max_width = 120
+max_chain_fields = 2
+max_chain_calls = 3
+max_chain_operators = 4
+max_chain_total = 5
+"#,
+        )
+        .unwrap();
+        let loaded = WorkspaceConfig::load(dir.path(), None);
+        assert!(loaded.diagnostic.is_none());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(
+            loaded.workspace.roots,
+            [
+                dialect::identity(&dir.path().join("src")),
+                dialect::identity(&dir.path().join("lib")),
+            ]
+        );
+        assert_eq!(loaded.workspace.format_indent, Some(3));
+        let settings = &loaded.workspace.format_settings;
+        assert_eq!(settings.indent, 3);
+        assert_eq!(settings.max_width, 120);
+        assert_eq!(settings.max_chain_fields, 2);
+        assert_eq!(settings.max_chain_calls, 3);
+        assert_eq!(settings.max_chain_operators, 4);
+        assert_eq!(settings.max_chain_total, 5);
+    }
+
+    #[test]
+    fn workspace_config_load_invalid_and_unreadable_preserve_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let fallback = WorkspaceConfig {
+            roots: vec![PathBuf::from("/fallback/root")],
+            format_settings: FormatSettings::default(),
+            format_indent: None,
+        };
+
+        fs::write(dir.path().join(".redscript"), "source_roots = [\n").unwrap();
+        let invalid = WorkspaceConfig::load(dir.path(), Some(&fallback));
+        let diagnostic = invalid.diagnostic.expect("invalid config diagnostic");
+        assert_eq!(
+            diagnostic.code,
+            Some(lsp::NumberOrString::String("INVALID_CONFIG".into()))
+        );
+        assert_ne!(diagnostic.range, lsp::Range::default());
+        assert_eq!(invalid.workspace.roots, fallback.roots);
+        assert_eq!(invalid.warnings.len(), 1);
+        assert!(invalid.warnings[0].contains("Invalid configuration"));
+
+        fs::remove_file(dir.path().join(".redscript")).unwrap();
+        fs::create_dir(dir.path().join(".redscript")).unwrap();
+        let unreadable = WorkspaceConfig::load(dir.path(), Some(&fallback));
+        let diagnostic = unreadable.diagnostic.expect("unreadable config diagnostic");
+        assert_eq!(
+            diagnostic.code,
+            Some(lsp::NumberOrString::String("INVALID_CONFIG".into()))
+        );
+        assert_eq!(diagnostic.range, lsp::Range::default());
+        assert_eq!(unreadable.workspace.roots, fallback.roots);
+        assert_eq!(unreadable.warnings.len(), 1);
+        assert!(unreadable.warnings[0].contains("Failed to read"));
+    }
+
+    #[test]
+    fn record_source_read_error_classifies_utf8_and_io_errors() {
+        for (kind, code, message_part) in [
+            (
+                std::io::ErrorKind::InvalidData,
+                "INVALID_UTF8",
+                "not valid UTF-8",
+            ),
+            (
+                std::io::ErrorKind::PermissionDenied,
+                "IO_ERROR",
+                "failed to read source file",
+            ),
+        ] {
+            let path = PathBuf::from("/tmp/broken.reds");
+            let error = std::io::Error::new(kind, "boom");
+            let mut diagnostics = BTreeMap::new();
+            let mut warnings = BTreeSet::new();
+            record_source_read_error(&path, &error, &mut diagnostics, &mut warnings);
+            let diagnostic = &diagnostics[&path];
+            assert_eq!(
+                diagnostic.code,
+                Some(lsp::NumberOrString::String(code.into()))
+            );
+            assert_eq!(diagnostic.severity, Some(lsp::DiagnosticSeverity::ERROR));
+            assert_eq!(diagnostic.source.as_deref(), Some("redscript"));
+            assert!(diagnostic.message.contains(message_part));
+            assert_eq!(warnings.len(), 1);
+            let warning = warnings.iter().next().unwrap();
+            assert!(warning.contains(&path.display().to_string()));
+            assert!(warning.contains(message_part));
+        }
+    }
+
+    #[test]
+    fn content_hash_is_deterministic_and_sensitive() {
+        assert_eq!(
+            content_hash(b"class Test {}"),
+            content_hash(b"class Test {}")
+        );
+        assert_ne!(
+            content_hash(b"class Test {}"),
+            content_hash(b"class Test { }")
+        );
+        assert_ne!(content_hash(b""), content_hash(b"a"));
     }
 }
